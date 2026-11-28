@@ -1,2 +1,4 @@
 model,pre-tuning CV ROC-AUC,post-tuning CV ROC-AUC,Δ ROC-AUC,pre-tuning CV PR-AUC,post-tuning CV PR-AUC,candidates,tuning time (s),best params
-XGBoost (early stopping),0.9942 ± 0.0002,0.9943 ± 0.0002,0.00012,0.9932,0.9933,20,145.6,"{'subsample': 0.9, 'reg_lambda': 5.0, 'min_child_weight': 1, 'max_depth': 8, 'learning_rate': 0.05, 'gamma': 0.1, 'colsample_bytree': 0.8}"
+Random Forest,0.9923 ± 0.0002,0.9936 ± 0.0002,0.00126,0.9911,0.9927,20,1679.0,"{'max_depth': None, 'max_features': 0.5, 'min_samples_leaf': 5, 'n_estimators': 334}"
+Hist Gradient Boosting,0.9939 ± 0.0001,0.9944 ± 0.0001,0.00048,0.9929,0.9934,20,224.6,"{'l2_regularization': np.float64(0.006789053271698486), 'learning_rate': np.float64(0.06877172495876586), 'max_iter': 800, 'max_leaf_nodes': 76, 'min_samples_leaf': 60}"
+XGBoost (early stopping),0.9942 ± 0.0002,0.9943 ± 0.0002,0.00012,0.9932,0.9933,20,334.4,"{'subsample': 0.9, 'reg_lambda': 5.0, 'min_child_weight': 1, 'max_depth': 8, 'learning_rate': 0.05, 'gamma': 0.1, 'colsample_bytree': 0.8}"

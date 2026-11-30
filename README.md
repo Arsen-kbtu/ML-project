@@ -45,7 +45,7 @@ jupyter nbconvert --to webpdf notebooks/Team22_Week2_FeatureEngineering.ipynb
 ```bash
 jupyter notebook notebooks/Team22_Week3_Modelling.ipynb
 ```
-Then **Kernel → Restart & Run All** (≈ 45 min measured for the full run, 44.7 min on 2026-11-28; the Random Forest search alone takes ≈ 28 min at `n_jobs=4`). Every model is the Week 2 pipeline with only the `model` step swapped; the helpers live in `src/airline_fe/modelling.py`.
+Then **Kernel → Restart & Run All** (≈ 21 min measured for the full run, 21.1 min on 2026-11-30; the Random Forest search alone takes ≈ 13 min at `n_jobs=4`). Every model is the Week 2 pipeline with only the `model` step swapped; the helpers live in `src/airline_fe/modelling.py`.
 - The fitted `preprocess` + `select` steps are cached on disk (default: `<system temp>/airline_fe_cache`, override with the `AIRLINE_FE_CACHE` environment variable), so `CappedRFECV` runs once per fold instead of once per search candidate. Deleting the cache only costs runtime.
 - Outputs: `reports/week3_tuning_report.csv`, `reports/week3_model_comparison.csv`, `reports/figures/week3_*.png`, and the best pipeline in `models/week3_best_pipeline.joblib` (for the Week 4 app).
 - `X_test` is used only from §9 on, after every model is fixed.

@@ -4,6 +4,7 @@ Thin layer only: every computed value comes from core.analyse() and core.html_re
 Run from the repo root: ``streamlit run app/streamlit_app.py``.
 """
 
+import base64
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -119,7 +120,7 @@ st.markdown(f"**Recommended action ({result.rule_id}):** {result.recommendation}
 st.caption(core.ASYMMETRY_NOTE)
 
 st.subheader("Why this prediction? (local SHAP)")
-st.image(result.png)
+st.image(f"data:image/png;base64,{base64.b64encode(result.png).decode('ascii')}")
 st.caption(core.shap_caption(float(result.expl.base_values)))
 st.markdown(result.narrative)
 

@@ -1,0 +1,6 @@
+ablation,n_features,roc_auc_mean,roc_auc_std,pr_auc_mean,pr_auc_std,f1_mean,f1_std,delta_roc_auc,paired_delta_std,cv_time_s
+Full pipeline (FE + CappedRFECV 20 features + tuned HGB),20,0.994408,0.000146,0.993421,0.000147,0.954310,0.000692,0.000000,0.000000,36.833177
+"- Feature selection (all 26 preprocessed features, tuned HGB)",26,0.995272,0.000118,0.994397,0.000115,0.958482,0.000847,0.000864,0.000096,13.605096
+"- Missingness flags (S2 preprocessing, 22 features, tuned HGB)",22,0.995272,0.000118,0.994397,0.000115,0.958482,0.000847,0.000864,0.000096,20.220628
+"- Feature engineering (S0 raw preprocessing, 22 features, tuned HGB)",22,0.995336,0.000134,0.994478,0.000131,0.958281,0.000777,0.000928,0.000110,29.706106
+- Hyperparameter tuning (default HGB with full FE + CappedRFECV),20,0.993932,0.000110,0.992907,0.000118,0.953033,0.000831,-0.000475,0.000154,12.680599

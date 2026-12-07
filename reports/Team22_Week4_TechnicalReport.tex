@@ -1,0 +1,943 @@
+% =====================================================================
+%  Team22_Week4_TechnicalReport.tex
+%  MSc Machine Learning -- Group 1, Team 22 -- Week 4 Technical Report
+%  Compile with pdflatex (twice, for cross-references).
+%  Figures are read from reports/figures/ (relative to this file).
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage[table]{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\graphicspath{{figures/}{../reports/figures/}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.35em}
+\renewcommand{\arraystretch}{1.12}
+\newcommand{\pmsd}[2]{$#1 \pm #2$}
+\newcommand{\code}[1]{\texttt{#1}}
+\definecolor{best}{HTML}{E3EEFA}
+
+\title{\textbf{Explaining Airline Passenger Satisfaction with a Leak-Free\\
+Gradient-Boosting Pipeline: Feature Engineering, Ablation,\\
+SHAP Interpretation and Deployment}\\[0.6em]
+\large MSc Machine Learning --- Group Project, Week 4 Technical Report}
+\author{Group 1, Team 22\\[0.3em]
+\normalsize Alisher Toxanbayev (26MD0376) \quad
+Arsen Zhexenbiyev (22MD0361) \quad
+Kamila Muzanbekova (26MD0368)}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+% ---------------------------------------------------------------------
+\section{Abstract}
+\label{sec:abstract}
+% ---------------------------------------------------------------------
+Airlines need to know which passengers leave dissatisfied and why. We ask to what
+extent domain-specific feature engineering (a Net Delay Recovery feature, log
+transforms, ``not applicable'' flags for zero-rated services and capped recursive
+feature elimination) improves out-of-sample discrimination over raw features for
+linear and gradient-boosted classifiers, and how satisfaction drivers differ
+between business and personal travellers. On 129,880 survey responses with a
+stratified 80/20 split, every preprocessing step is fitted inside one
+scikit-learn pipeline and evaluated with 5-fold stratified cross-validation. We
+compare logistic regression, random forest, histogram gradient boosting (HGB)
+and XGBoost with early stopping, each tuned by randomized search. HGB is the
+best model (CV ROC-AUC $0.9944 \pm 0.0001$, test $0.9946$, accuracy $0.9615$)
+and cuts test errors from 2,476 to 1,000 relative to the logistic baseline. An
+ablation shows that the engineering raises linear ROC-AUC from $0.9256$ to
+$0.9644$ but adds nothing for HGB. SHAP analysis identifies trip purpose,
+in-flight Wi-Fi and online boarding as dominant, threshold-shaped drivers. The
+model is deployed as a public Streamlit application that returns a prediction,
+a confidence band and a local SHAP explanation.
+
+% ---------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+% ---------------------------------------------------------------------
+Passenger satisfaction is one of the few levers an airline controls in a
+market with thin margins and largely commoditised fares. Service-quality
+research has long established that perceived quality across individual
+touchpoints shapes overall satisfaction and, through it, loyalty and
+repurchase intention: the SERVQUAL tradition decomposes service quality into
+measurable dimensions~\cite{parasuraman1988}, and airline-specific studies
+show that perceived service quality drives passengers' behavioural
+intentions~\cite{park2004}. For an operator, the practical questions are
+therefore which passengers are likely to be dissatisfied after a flight, so
+that service recovery can be targeted, and which touchpoints most strongly
+separate satisfied from dissatisfied passengers, so that investment can be
+prioritised.
+
+The public \emph{Airline Passenger Satisfaction} dataset~\cite{bhat_kaggle}
+has become a standard benchmark for these questions. Jiang et al.~\cite{jiang2022}
+combined random-forest recursive feature elimination with logistic regression
+(RF-RFE-LR), retaining 17 features and reporting a random-forest accuracy of
+0.963 and an AUC of 0.961; however, they deleted the 393 rows with a missing
+arrival delay, dropped \emph{Arrival Delay} for collinearity ($r = 0.964$) and
+used default hyperparameters. Mirzahossein and Rezashoar~\cite{mirza2025}
+tuned an SVM (test accuracy 0.9595) and a multilayer perceptron (0.9550) with
+grid search and used permutation importance to rank \emph{Type of Travel},
+in-flight Wi-Fi, \emph{Customer Type} and online boarding as the most important
+features, but merged the original train and test files, reported no
+preprocessing ablation and explicitly called for class-specific SHAP
+explanations. More broadly, benchmark studies show that tree ensembles remain
+the strongest model family on medium-sized tabular data~\cite{grinsztajn2022},
+and that SHAP values~\cite{lundberg2017,lundberg2020} offer consistent local
+attributions for such models. Finally, any preprocessing fitted on the full
+dataset before cross-validation leaks information from validation folds and
+inflates scores~\cite{kaufman2012}; neither prior study states how this was
+prevented.
+
+This project therefore restates the research question of our Week 1 proposal.
+\textbf{Primary research question:} \emph{to what extent does resolving delay
+multicollinearity ($|r| > 0.90$) and right-skewness through domain-specific
+feature transformations (Net Delay Recovery, log transforms and recursive
+feature elimination) improve out-of-sample ROC-AUC and F1 over raw baseline
+features, across linear and gradient-boosted classifiers?} Two sub-questions
+support it. \textbf{SQ1} asks whether removing redundant service ratings with
+RFECV preserves accuracy while improving interpretability, and \textbf{SQ2}
+asks how the SHAP-quantified drivers of satisfaction shift between business
+and personal travellers. During Week 2 the question was sharpened: the
+``not applicable'' encoding of zero ratings turned out to be the dominant
+engineering decision, so it is analysed alongside the delay transformations.
+
+Our contribution is fourfold. Every statistic (medians, scalers, variance
+filters, feature selection) is learned inside a single \code{sklearn}
+\code{Pipeline} refitted in each fold, so all scores are leak-free. A
+component-by-component ablation on the same folds for a linear and a boosted
+model shows that the value of feature engineering is model-dependent. SHAP
+analysis quantifies segment-level drivers (SQ2) and exposes threshold-shaped
+rating effects. Finally, the best pipeline is deployed as a public web
+application with local explanations and business recommendations.
+
+% ---------------------------------------------------------------------
+\section{Data and Feature Engineering}
+\label{sec:data}
+% ---------------------------------------------------------------------
+\paragraph{Dataset.} The CSV holds 129,880 passengers and 24 columns. After
+dropping the \code{ID} key and the target, 22 raw features remain: three
+nominal variables (\emph{Gender}, \emph{Customer Type}, \emph{Type of Travel}),
+the ordinal cabin \emph{Class} (Economy, Economy Plus, Business), four numeric
+variables (\emph{Age}, \emph{Flight Distance}, \emph{Departure Delay},
+\emph{Arrival Delay}) and fourteen 0--5 Likert ratings of service touchpoints
+such as in-flight Wi-Fi, online boarding, seat comfort and baggage handling.
+The target \emph{Satisfaction} is mapped to 1 for \emph{Satisfied} (56,428
+passengers, 43.45\%) and 0 for \emph{Neutral or Dissatisfied} (73,452, 56.55\%),
+a mild imbalance that needs no resampling but motivates PR-AUC and
+per-class metrics. Immediately after loading, the data are split with
+\code{train\_test\_split(test\_size=0.20, stratify=y, random\_state=42)} into
+103,904 training and 25,976 test rows (positive rate 0.4345 in both).
+
+\paragraph{Missingness and collinearity.} \emph{Arrival Delay} is the only
+column with missing values (393 in total; 321 or 0.31\% of the training rows).
+It is also almost perfectly correlated with \emph{Departure Delay} (Pearson
+$r = 0.966$ on \code{X\_train}), the only pair above $|r| = 0.90$; the
+strongest Likert pair, \emph{Ease of Online Booking} and \emph{In-flight Wifi
+Service}, reaches only $r = 0.716$, so the proposal's assumption of a highly
+collinear rating block did not hold and all ratings were passed to selection.
+A custom \code{DelayFeatureEngineer} transformer (inheriting from
+\code{BaseEstimator} and \code{TransformerMixin}) combines the pair into
+\emph{Net Delay Recovery} $=$ \emph{Departure Delay} $-$ \emph{Arrival Delay},
+the minutes recovered in flight, and drops the raw arrival column. A missing
+arrival delay is imputed with the training median of the \emph{difference}
+(stored as \code{median\_net\_}) rather than the median of arrival delay: both
+medians are zero, but 83 of the 321 incomplete training rows have a departure
+delay above 54 minutes, and arrival-median imputation would assign them a
+recovery of up to $+530$ minutes, far beyond the observed training maximum of
+$+54$. The recovery feature is skewed in both directions (skew $-2.92$), so it
+is passed through a Yeo-Johnson power transform~\cite{yeo2000} and a
+\code{RobustScaler}. The right-skewed \emph{Flight Distance} and
+\emph{Departure Delay} receive \code{log1p} followed by \code{RobustScaler}.
+
+\paragraph{Zero ratings and the variance filter.} In this survey a rating of
+0 means ``not applicable'' (the service was not used), not the lowest score.
+Treating it as numeric forces a linear model to place ``not used'' below
+``very poor''. A second custom transformer, \code{LikertZeroFlagger}, therefore
+adds a binary \code{<rating>\_is\_na} flag for each of the 14 ratings while
+keeping the rating itself. Many flags are almost always zero, so the flag
+branch ends with \code{VarianceThreshold(0.0099)}; the threshold equals
+$p(1-p)$ at a prevalence of $p = 1\%$, below which a flag has fewer than about
+1,000 positive training rows and its logistic coefficient becomes unstable.
+Four flags survive: \emph{Departure and Arrival Time Convenience} (5.18\%
+prevalence), \emph{Ease of Online Booking} (4.37\%), \emph{In-flight Wifi
+Service} (3.01\%) and \emph{Online Boarding} (2.39\%). Four flags are constant
+on the training set and six have a prevalence below 1\%. Categorical encoding
+follows the variable type: \code{OneHotEncoder(drop='first')} for the nominal
+variables and an \code{OrdinalEncoder} with the explicit order Economy $<$
+Economy Plus $<$ Business for \emph{Class}. The preprocessed design has 26
+columns.
+
+\paragraph{Incremental evaluation.} Each step was added one at a time and
+scored with logistic regression on the same five folds
+(Table~\ref{tab:w2log}). A step counts as \emph{Improved} or \emph{Worsened}
+only when $|\Delta\,\text{ROC-AUC}|$ exceeds both the paired fold standard
+deviation and a practical floor of 0.001 fixed in advance. Combining the
+delays is neutral for accuracy but stabilises the delay coefficient (its fold
+std falls from 0.0067 to 0.0022 and its sign becomes negative); the log
+transform is a borderline gain at the floor; the zero-flags are by far the
+largest step ($+0.0383$ ROC-AUC, F1 $0.8516 \rightarrow 0.8876$).
+
+\begin{table}[t]
+\centering
+\caption{Week 2 incremental feature-engineering log for logistic regression
+(5-fold CV on \code{X\_train}, mean $\pm$ fold std). $\Delta$ is the paired
+change in ROC-AUC against the reference step. Source:
+\code{reports/week2\_cv\_log.csv}.}
+\label{tab:w2log}
+\small
+\begin{tabularx}{\textwidth}{@{}l X c c c c l@{}}
+\toprule
+Step & Change & Feat. & ROC-AUC & PR-AUC & $\Delta$ (ref.) & Verdict\\
+\midrule
+S0 & Raw 22 features, both delays & 22 & \pmsd{0.9256}{0.0017} & 0.9300 & --- & Baseline\\
+S1 & Net Delay Recovery, drop \emph{Arrival Delay} & 22 & \pmsd{0.9255}{0.0017} & 0.9299 & $-0.00007$ (S0) & Maintained\\
+S2 & \code{log1p} on distance and departure delay & 22 & \pmsd{0.9265}{0.0016} & 0.9305 & $+0.00100$ (S1) & Improved\\
+S3 & All 14 \code{\_is\_na} flags & 36 & \pmsd{0.9648}{0.0004} & 0.9576 & $+0.03827$ (S2) & Improved\\
+S4 & \code{VarianceThreshold(0.0099)} on flags & 26 & \pmsd{0.9646}{0.0004} & 0.9572 & $-0.00014$ (S3) & Maintained\\
+S5a & \code{SelectKBest(MI)}, $k=20$ & 20 & \pmsd{0.9620}{0.0006} & 0.9550 & $-0.00267$ (S4) & Worsened\\
+S5b & \code{CappedRFECV(LR)}, 20 features & 20 & \pmsd{0.9644}{0.0004} & 0.9569 & $-0.00018$ (S4) & Maintained\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Feature selection.} Two methods were compared inside the pipeline,
+each capped at 20 features in line with Jiang et al.~\cite{jiang2022}. Method A,
+\code{SelectKBest(mutual\_info\_classif)} with a one-standard-error choice of
+$k$, ranks features by marginal dependence; it placed \emph{Customer Type}
+only 18th and both engineered delay features last, and scored $0.9620$
+(Worsened). Method B, \code{CappedRFECV}, a subclass of \code{RFECV}~\cite{guyon2002}
+that ranks features by logistic-regression coefficients and keeps the best
+subset of at most 20, scored $0.9644$ (Maintained, $-0.00018$ against all 26)
+and selected the same 20 features in all five outer folds. Method B was adopted. It removes six columns: \emph{Gender},
+\emph{Age}, \code{log1p}(\emph{Flight Distance}), \emph{Net Delay Recovery},
+\emph{Seat Comfort} and \emph{Food and Drink}. The final 20 features are
+\emph{Customer Type}, \emph{Type of Travel}, \emph{Class},
+\code{log1p}(\emph{Departure Delay}), twelve Likert ratings and the four
+surviving flags. Because only 20 named features remain, predictive PCA is
+deliberately omitted: a diagnostic PCA on the selected features needs 11
+components to reach 90\% explained variance, and each component would blend
+ratings into an axis with no business meaning, which would defeat the
+named-feature SHAP analysis required by SQ2. A t-SNE~\cite{vandermaaten2008}
+map of a 5,000-row training subsample (visualisation only) showed an almost
+entirely dissatisfied block of personal travellers and many small
+business-travel sub-clusters, anticipating the interactions that tree models
+later exploited.
+
+% ---------------------------------------------------------------------
+\section{Methodology}
+\label{sec:method}
+% ---------------------------------------------------------------------
+\paragraph{Pipeline design.} The entire workflow is one
+\code{Pipeline(preprocess} $\rightarrow$ \code{select} $\rightarrow$
+\code{model)}. The \code{preprocess} step is a \code{ColumnTransformer} whose
+branches implement the encodings, imputations, transforms and flags of
+Section~\ref{sec:data}; \code{select} is \code{CappedRFECV} with its own inner
+5-fold stratified CV; \code{model} is the classifier. Because the whole object
+is passed to \code{cross\_validate} and the search utilities, every median,
+scaler, variance threshold and selected subset is re-estimated on the training
+part of each fold, which eliminates preprocessing leakage~\cite{kaufman2012};
+there are no standalone \code{fit} calls outside the pipeline. The fitted
+\code{preprocess} and \code{select} steps are cached (\code{memory}), which
+changes only runtime.
+
+\paragraph{Validation protocol.} All models are scored on the 103,904 training
+rows with one shared \code{StratifiedKFold(n\_splits=5, shuffle=True,
+random\_state=42)} object. Because every model, search candidate and ablation
+uses identical folds, differences between configurations are paired, and we
+report the mean difference together with its standard deviation across the
+five folds. Metrics are ROC-AUC (primary and refit criterion), PR-AUC
+(average precision), accuracy and per-class precision, recall and F1. The best
+model is chosen by mean CV ROC-AUC only; the test set is touched once, after
+all models are fixed, to estimate generalisation and produce the error
+analysis.
+
+\paragraph{Models.} Four classifiers share the same \code{preprocess} and
+\code{select} head. \emph{Logistic regression} (\code{max\_iter=1000},
+\code{random\_state=42}, otherwise default) is the baseline: it is fast,
+interpretable and the model for which the feature engineering was designed,
+and its score reproduces the Week 2 S5b row exactly ($0.964447$). \emph{Random
+forest}~\cite{breiman2001} is a bagged ensemble that captures interactions
+without scaling assumptions. \emph{Histogram gradient boosting}, the
+scikit-learn~\cite{pedregosa2011} implementation of LightGBM-style
+boosting~\cite{ke2017}, bins each feature into at most 255 bins, which makes it
+fast on about 83,000 rows per fold, and by default holds out 10\% of the
+training fold for early stopping. \emph{XGBoost}~\cite{chen2016}
+is wrapped in a custom \code{EarlyStoppingXGBClassifier} that, inside every
+\code{fit}, holds out a stratified 10\% of its own training rows, grows up to
+2,000 trees and stops after 50 rounds without improvement in validation
+log-loss, so early stopping never sees the CV validation fold. An RBF support
+vector machine, listed as an option in the proposal, was not run because a
+kernel SVM on 83,000 rows per fold is computationally prohibitive.
+
+\paragraph{Tuning strategy.} Each tree model is first scored with its
+defaults (the pre-tuning score) and then tuned with \code{RandomizedSearchCV}
+over 20 candidates on the shared folds, refitting on ROC-AUC. The random
+forest search covered the number of trees (200--500), maximum depth (None,
+12--30), minimum leaf size (1--10) and the share of features per split
+(\code{sqrt}, 0.33, 0.5, 0.7). The HGB search sampled the learning rate
+(log-uniform 0.02--0.3), the iteration cap (200, 400, 800), the number of
+leaves (15--127), the minimum leaf size (10--100) and L2 regularisation
+(log-uniform $10^{-4}$--10). The XGBoost search covered depth, minimum child
+weight, learning rate, row and column subsampling, L2 penalty and the split
+penalty $\gamma$, leaving the number of trees to early stopping. The budget
+of 20 candidates, instead of the 50 planned in the proposal, was dictated by
+runtime: the random-forest search alone took about 13 minutes.
+
+% ---------------------------------------------------------------------
+\section{Results}
+\label{sec:results}
+% ---------------------------------------------------------------------
+Table~\ref{tab:tuning} reports the effect of tuning. Tuning helped the random
+forest ($+0.0013$ ROC-AUC, above the 0.001 floor) by letting each split
+consider half of the features rather than about four, so the dominant drivers
+are almost always available, and by enforcing leaves of at least five
+passengers. For HGB ($+0.0005$) and XGBoost ($+0.0001$) the gain is below the
+floor, so tuning confirmed rather than improved the defaults. The tuned HGB
+uses a learning rate of about 0.069, 76 leaves, a minimum of 60 passengers per
+leaf and light L2 regularisation; early stopping ended the final fit at 170 of
+800 permitted iterations. The refitted XGBoost stopped improving at round 479
+and kept those trees.
+
+\begin{table}[t]
+\centering
+\caption{Pre- and post-tuning CV ROC-AUC (mean $\pm$ fold std) for the three
+tuned models; 20 \code{RandomizedSearchCV} candidates each. Source:
+\code{reports/week3\_tuning\_report.csv}.}
+\label{tab:tuning}
+\small
+\begin{tabular}{@{}l c c c c c r@{}}
+\toprule
+Model & Pre-tuning & Post-tuning & $\Delta$ & PR-AUC pre & PR-AUC post & Time (s)\\
+\midrule
+Random Forest & \pmsd{0.9923}{0.0002} & \pmsd{0.9936}{0.0002} & $+0.00126$ & 0.9911 & 0.9927 & 771.7\\
+Hist Gradient Boosting & \pmsd{0.9939}{0.0001} & \pmsd{0.9944}{0.0001} & $+0.00048$ & 0.9929 & 0.9934 & 97.8\\
+XGBoost (early stopping) & \pmsd{0.9942}{0.0002} & \pmsd{0.9943}{0.0002} & $+0.00012$ & 0.9932 & 0.9933 & 212.5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Full comparison of all models on all metrics: 5-fold CV mean $\pm$
+std on \code{X\_train} next to the held-out test score. Suffix \code{\_1}
+denotes \emph{Satisfied}, \code{\_0} \emph{Neutral or Dissatisfied}. The
+selected model (highest mean CV ROC-AUC) is shaded. Source:
+\code{reports/week3\_model\_comparison.csv}.}
+\label{tab:comparison}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l cc cc >{\columncolor{best}}c >{\columncolor{best}}c cc@{}}
+\toprule
+& \multicolumn{2}{c}{Logistic Regression} & \multicolumn{2}{c}{Random Forest}
+& \multicolumn{2}{c}{\textbf{Hist Gradient Boosting}} & \multicolumn{2}{c}{XGBoost (early stop.)}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+Metric & CV & Test & CV & Test & CV & Test & CV & Test\\
+\midrule
+ROC-AUC      & \pmsd{0.9644}{0.0004} & 0.9657 & \pmsd{0.9936}{0.0002} & 0.9942 & \pmsd{\mathbf{0.9944}}{0.0001} & \textbf{0.9946} & \pmsd{0.9943}{0.0002} & 0.9947\\
+PR-AUC       & \pmsd{0.9569}{0.0003} & 0.9588 & \pmsd{0.9927}{0.0002} & 0.9932 & \pmsd{0.9934}{0.0001} & 0.9937 & \pmsd{0.9933}{0.0002} & 0.9938\\
+Accuracy     & \pmsd{0.9019}{0.0017} & 0.9047 & \pmsd{0.9599}{0.0002} & 0.9607 & \pmsd{0.9609}{0.0006} & 0.9615 & \pmsd{0.9604}{0.0007} & 0.9614\\
+Precision\_1 & \pmsd{0.8889}{0.0024} & 0.8901 & \pmsd{0.9682}{0.0013} & 0.9700 & \pmsd{0.9699}{0.0015} & 0.9708 & \pmsd{0.9680}{0.0017} & 0.9695\\
+Recall\_1    & \pmsd{0.8849}{0.0028} & 0.8906 & \pmsd{0.9386}{0.0014} & 0.9384 & \pmsd{0.9392}{0.0005} & 0.9397 & \pmsd{0.9399}{0.0006} & 0.9408\\
+F1\_1        & \pmsd{0.8869}{0.0020} & 0.8903 & \pmsd{0.9532}{0.0003} & 0.9540 & \pmsd{0.9543}{0.0007} & 0.9550 & \pmsd{0.9537}{0.0007} & 0.9549\\
+Precision\_0 & \pmsd{0.9119}{0.0020} & 0.9159 & \pmsd{0.9539}{0.0009} & 0.9538 & \pmsd{0.9544}{0.0004} & 0.9548 & \pmsd{0.9548}{0.0004} & 0.9555\\
+Recall\_0    & \pmsd{0.9150}{0.0021} & 0.9155 & \pmsd{0.9763}{0.0010} & 0.9777 & \pmsd{0.9776}{0.0012} & 0.9783 & \pmsd{0.9761}{0.0013} & 0.9773\\
+F1\_0        & \pmsd{0.9134}{0.0015} & 0.9157 & \pmsd{0.9650}{0.0002} & 0.9656 & \pmsd{0.9659}{0.0006} & 0.9664 & \pmsd{0.9654}{0.0006} & 0.9663\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:comparison} gives the complete comparison. All three tree
+ensembles beat the baseline by a wide margin and are nearly
+indistinguishable from each other. By the pre-registered rule,
+\textbf{histogram gradient boosting is the best configuration}, with a CV
+ROC-AUC of $0.9944 \pm 0.0001$ and a test ROC-AUC of $0.9946$. Its lead over
+XGBoost ($0.9943$) is far below the 0.001 floor and is a practical tie;
+XGBoost is even $0.0001$ higher on the test set, but the test set is never
+used for selection. HGB is also preferred on cost, as its search took 98
+seconds against 213 seconds for XGBoost and 772 seconds for the random
+forest. Against the logistic baseline, HGB raises CV ROC-AUC by $+0.0300$
+($0.9644 \rightarrow 0.9944$), which reduces the ranking error $1 -
+\text{AUC}$ from 0.0356 to 0.0056, a relative reduction of 84\%. CV PR-AUC
+rises by $+0.0365$, accuracy by $+0.059$ and the F1 of the \emph{Satisfied}
+class from 0.887 to 0.954. In absolute terms the number of misclassified test
+passengers falls from 2,476 to 1,000 ($-60\%$). For every tree model the test
+ROC-AUC and PR-AUC lie within 0.0006 of the CV means, and every metric within
+0.0013, so neither selection nor tuning overfitted the folds.
+
+% ---------------------------------------------------------------------
+\section{Ablation Study}
+\label{sec:ablation}
+% ---------------------------------------------------------------------
+The ablation asks what each pipeline component contributes to the final
+model. Starting from the full pipeline (feature engineering, \code{CappedRFECV}
+with 20 features and tuned HGB), components are removed and the result is
+re-scored with the same five folds on \code{X\_train}
+(\code{src/airline\_fe/ablation\_w4.py}); the test set is not used. Feature
+selection and tuning are each removed on their own; the missingness flags and
+the remaining feature engineering are removed on top of the no-selection
+configuration, so rows 3 and 4 of Table~\ref{tab:ablation} are nested and are
+also compared with the row above. The last column gives the matching
+logistic-regression configuration from the Week 2 log, scored on the same
+folds. Predictive PCA was never part of the pipeline, so a ``no PCA''
+ablation is not applicable.
+
+\begin{table}[t]
+\centering
+\caption{Ablation of the final pipeline (5-fold CV on \code{X\_train}, same
+folds for every row). $\Delta$ is the paired change in ROC-AUC against the full
+pipeline, $\pm$ the fold std of the paired difference. The last column gives
+the logistic-regression score of the equivalent configuration from the Week 2
+log. Sources: \code{reports/week4\_ablation.csv},
+\code{reports/week2\_cv\_log.csv}.}
+\label{tab:ablation}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l c c c c c c@{}}
+\toprule
+& & & \multicolumn{4}{c}{Tuned HGB} & LR (Week 2)\\
+\cmidrule(lr){4-7}\cmidrule(lr){8-8}
+\# & Configuration & Feat. & ROC-AUC & PR-AUC & F1\_1 & $\Delta$ ROC-AUC vs full & ROC-AUC\\
+\midrule
+1 & Full pipeline (FE + CappedRFECV + tuned HGB) & 20 & \pmsd{0.99441}{0.00015} & \pmsd{0.99342}{0.00015} & \pmsd{0.9543}{0.0007} & --- & 0.96445 (S5b)\\
+2 & $-$ Feature selection (all 26 columns) & 26 & \pmsd{0.99527}{0.00012} & \pmsd{0.99440}{0.00012} & \pmsd{0.9585}{0.0008} & $+0.00086 \pm 0.00010$ & 0.96463 (S4)\\
+3 & $-$ Selection $-$ missingness flags (S2) & 22 & \pmsd{0.99527}{0.00012} & \pmsd{0.99440}{0.00012} & \pmsd{0.9585}{0.0008} & $+0.00086 \pm 0.00010$ & 0.92650 (S2)\\
+4 & $-$ Selection $-$ all feature engineering (raw, S0) & 22 & \pmsd{0.99534}{0.00013} & \pmsd{0.99448}{0.00013} & \pmsd{0.9583}{0.0008} & $+0.00093 \pm 0.00011$ & 0.92557 (S0)\\
+5 & $-$ Hyperparameter tuning (default HGB) & 20 & \pmsd{0.99393}{0.00011} & \pmsd{0.99291}{0.00012} & \pmsd{0.9530}{0.0008} & $-0.00048 \pm 0.00015$ & n/a (untuned)\\
+6 & $-$ PCA & \multicolumn{6}{l}{N/A: PCA is not in the pipeline (20 named features kept for SHAP)}\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Feature selection.} Removing \code{CappedRFECV} and giving HGB all
+26 preprocessed columns \emph{raises} ROC-AUC by $0.00086$, with a paired
+fold std of only $0.00010$, and lifts the F1 of the \emph{Satisfied} class from
+0.9543 to 0.9585. Under our pre-registered rule the ROC-AUC change sits just
+below the 0.001 floor and counts as \emph{Maintained}, but the paired fold std
+is about a ninth of the effect, so the gain is systematic rather than fold
+noise. For logistic regression the same removal changes ROC-AUC by only
+$+0.00018$. The selector ranks features by logistic-regression coefficients,
+so it discards inputs such as \emph{Age}, \emph{Flight Distance}, \emph{Seat
+Comfort} and \emph{Food and Drink} that have little \emph{linear} value but
+that a tree can exploit through thresholds and interactions.
+
+\paragraph{Missingness flags.} Rows 2 and 3 are identical to six decimal
+places: the four \code{\_is\_na} flags contribute nothing to HGB. A separate
+check confirmed this, since fitting both configurations on 80\% of
+\code{X\_train} and predicting the other 20\% gave a maximum difference in
+predicted probability of exactly 0. A flag equals the indicator
+``rating $= 0$'', which a tree recovers with one split of the rating between
+0 and 1. For logistic regression, by contrast, the flags are the most
+valuable component: removing them costs $0.0381$ ROC-AUC (S4 $\rightarrow$
+S2), because a linear model cannot otherwise separate ``not used'' from
+``very poor''.
+
+\paragraph{Feature engineering.} Reverting to the raw S0 preprocessing, with
+both collinear delays, untransformed distance and delay, and no flags,
+changes HGB by only $+0.00006$ relative to row 3. Collinearity and skew are
+problems for the coefficients of a linear model but are irrelevant to
+rank-based tree splits, which are invariant to monotone transformations. For
+logistic regression the full engineering stack (S0 $\rightarrow$ S5b) is
+worth $+0.0389$ ROC-AUC.
+
+\paragraph{Hyperparameter tuning.} Replacing the tuned HGB by the default HGB
+costs $0.00048 \pm 0.00015$ ROC-AUC, consistent with the Week 3 tuning gain.
+It is the only component whose removal lowers the score, but the effect is
+below the 0.001 floor.
+
+\paragraph{Synthesis.} The component that contributes most to the final
+model is not a pipeline step but the \emph{model class}: moving from logistic
+regression to gradient boosting is worth about $+0.030$ ROC-AUC, an order of
+magnitude more than any single ablation of the boosted pipeline. Feature
+engineering was decisive for the linear model and is redundant for the trees,
+and the 20-feature cap costs HGB about $0.0009$ ROC-AUC. We keep the selected
+pipeline for deployment because 20 named features make the app's inputs and
+explanations easier to read and the loss is below our practical threshold,
+and we record the trade-off as a limitation.
+
+% ---------------------------------------------------------------------
+\section{Model Interpretability}
+\label{sec:shap}
+% ---------------------------------------------------------------------
+SHAP values~\cite{lundberg2017} are computed with \code{TreeExplainer}
+\cite{lundberg2020} for the HGB \code{model} step, on rows passed through the
+fitted \code{preprocess} and \code{select} head, so each value belongs to one
+of the 20 named model features. Values are in log-odds of \emph{Satisfied}:
+positive contributions push towards \emph{Satisfied}, negative ones towards
+\emph{Neutral or Dissatisfied}, and the base value
+$E[f(x)] = -0.60$ is the model's average log-odds. Feature values are shown
+in the passenger's own units (ratings 0--5, delay in minutes). The global
+analysis uses a seeded sample of 2,000 test passengers; nothing is fitted on
+it.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.70\textwidth]{week3_shap_beeswarm.png}
+\caption{Global SHAP summary for the tuned HGB on 2,000 test passengers. Each
+dot is a passenger; horizontal position is the contribution to the log-odds of
+\emph{Satisfied}, colour is the feature value.}
+\label{fig:beeswarm}
+\end{figure}
+
+\paragraph{Global drivers.} Figure~\ref{fig:beeswarm} ranks the features by
+mean absolute SHAP value. The strongest single factor is the purpose of the
+trip (\emph{Type of Travel}, mean $|$SHAP$|$ 2.29 log-odds): a personal trip
+lowers the log-odds of satisfaction by about 4.0 on average, whereas a business
+trip raises it by about 1.5. This does not mean that leisure passengers
+receive a worse product: only about 10\% of them describe themselves as
+satisfied, so the same flight is judged against different expectations. The next two drivers are digital touchpoints:
+in-flight Wi-Fi (1.91) and online boarding (1.68) together outweigh every
+physical cabin feature, such as baggage handling (0.33), check-in (0.30) and
+in-flight entertainment (0.29). Returning customers (0.87) and cabin class
+(0.47) follow. The rating effects are threshold-shaped rather than linear. A
+Wi-Fi rating of 4 or 5 adds on average $+1.3$ and $+5.3$ log-odds, while
+ratings of 1 to 3 all cost roughly $1.0$ to $1.6$ and barely differ from each
+other; online boarding behaves similarly (ratings 1--3 about $-1.7$ to $-1.9$,
+4 about $+0.9$, 5 about $+2.7$). In plain language, moving a passenger's
+digital experience from ``average'' to ``good'' crosses the steepest part of
+the satisfaction curve, whereas improving it from ``very poor'' to ``poor''
+buys almost nothing. This non-linearity, which a linear model cannot express,
+is a plausible source of the trees' $+0.03$ ROC-AUC advantage. The 58 sampled
+passengers who rated Wi-Fi 0 (``not applicable'') receive large positive
+contributions shared between the rating and its flag, consistent with the
+flag being redundant for trees. Long departure delays have a small negative
+effect: once the ratings are known, punctuality matters far less than the
+digital journey.
+
+\paragraph{Business versus personal travellers (SQ2).} Splitting the sample by
+trip purpose shows that the drivers shift between segments. For business
+travellers the top feature is online boarding (mean $|$SHAP$|$ 1.81), ahead of
+Wi-Fi (1.72), with the returning-customer effect third (1.08). For leisure
+travellers Wi-Fi is clearly first (2.33), online boarding second (1.38) and
+loyalty matters much less (0.40). A Wi-Fi rating of 5 is worth $+8.6$ log-odds
+to a leisure passenger but $+4.9$ to a business passenger, and cabin class
+matters slightly more for leisure travellers (0.52 against 0.45), consistent
+with an upgrade being a bigger event for passengers who pay for their own
+trip. For the airline this suggests segment-specific priorities: a smooth
+boarding process and loyalty recognition for business travellers, and
+connectivity for leisure travellers.
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}[t]{0.495\textwidth}
+\centering
+\includegraphics[width=\textwidth]{week3_shap_waterfall_correct.png}
+\caption{Correct prediction (true positive), $P = 1.000$.}
+\label{fig:wf_correct}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.495\textwidth}
+\centering
+\includegraphics[width=\textwidth]{week3_shap_waterfall_incorrect.png}
+\caption{Most confident error (false negative), $P = 0.004$.}
+\label{fig:wf_incorrect}
+\end{subfigure}
+\caption{Local SHAP waterfalls for two test passengers, both business
+travellers in Business class. Bars show each feature's push on the log-odds of
+\emph{Satisfied}, from $E[f(x)] = -0.60$ to the passenger's $f(x)$.}
+\label{fig:waterfalls}
+\end{figure}
+
+\paragraph{Local explanation: a typical success.} Figure~\ref{fig:wf_correct}
+shows a returning business traveller in Business class, the large segment
+the model handles best. Starting from the base value of $-0.60$, the model reaches
+$+8.2$ log-odds ($P \approx 1.000$). The largest pushes come from the
+business purpose of the trip ($+2.28$), online boarding rated 4 ($+1.32$),
+baggage handling rated 5 ($+1.18$), being a returning customer ($+1.12$) and
+the Business cabin ($+0.76$); excellent on-board service and leg room add
+smaller amounts. Only the poor online-booking rating (1) pulls slightly the
+other way ($-0.24$). Notably, a Wi-Fi rating of 1 still contributes $+0.47$
+for this passenger, although a rating of 1 costs about $1.6$ log-odds on
+average: in a fully premium context the model has learned that weak Wi-Fi
+does not spoil the journey, an interaction a linear model could not capture.
+
+\paragraph{Local explanation: a confident mistake.} Figure~\ref{fig:wf_incorrect}
+shows the most confident error on the test set, discussed further in
+Section~\ref{sec:errors}. This passenger also flew Business class on a business
+trip and reported being satisfied, yet the model predicts $f(x) = -5.40$
+($P = 0.004$). Being a first-time customer ($-2.80$), online boarding rated 1
+($-2.11$) and Wi-Fi rated 2 ($-1.36$) dominate, and the business-trip and
+Business-cabin signals ($+1.34$ and $+0.43$) cannot compensate. Together the
+two waterfalls show that the globally identified drivers (trip purpose,
+digital touchpoints, loyalty) decide individual predictions, with effects that
+depend on the segment context. SHAP values describe how the model uses each
+feature; they are associations, not evidence that changing a rating would
+cause satisfaction.
+
+% ---------------------------------------------------------------------
+\section{Error Analysis}
+\label{sec:errors}
+% ---------------------------------------------------------------------
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.64\textwidth]{week3_confusion_matrices.png}
+\caption{Test-set confusion matrices for all four models (counts and share of
+the true row; 25,976 passengers). The best model, HGB, is bottom left.}
+\label{fig:cm}
+\end{figure}
+
+\paragraph{Overall error structure.} Figure~\ref{fig:cm} shows that the
+logistic baseline makes 2,476 errors, split almost evenly between 1,241 false
+\emph{Satisfied} and 1,235 false \emph{Neutral or Dissatisfied} predictions.
+Every tree model removes about 60\% of them (HGB 1,000, XGBoost 1,002, random
+forest 1,022). For HGB the remaining errors are clearly asymmetric: 681 false
+negatives (satisfied passengers predicted \emph{Neutral or Dissatisfied}, 6.0\%
+of the satisfied class) against 319 false positives (2.2\% of the dissatisfied
+class). The model is cautious: when it predicts \emph{Satisfied} it is right
+97.1\% of the time, but it misses roughly one satisfied passenger in
+seventeen. If the model triggers service recovery for passengers predicted
+dissatisfied, this asymmetry has the right sign: a false negative costs an
+unnecessary goodwill gesture, whereas a false positive is a dissatisfied
+passenger who is never contacted, and the model makes that costlier error for
+only 2.2\% of dissatisfied passengers (8.4\% for the baseline).
+
+\paragraph{Errors concentrate where the model is unsure.} Using the predicted
+score $P$, we call passengers with $0.35 \le P \le 0.65$ \emph{borderline}.
+Only 806 test passengers (3.1\%) fall in this band, yet they account for 343
+of the 1,000 errors, an error rate of 42.6\%, against 2.6\% (657 errors among
+25,170 passengers) outside it. The ranking is therefore highly reliable at
+both ends of the scale and close to a coin toss in the middle. This finding
+shapes the deployed application, which reports the band next to every
+prediction and treats borderline passengers as at risk
+(Section~\ref{sec:deploy}).
+
+\begin{table}[t]
+\centering
+\caption{HGB test-set errors by trip purpose and cabin, sorted by error rate.
+FP: dissatisfied passengers predicted \emph{Satisfied}; FN: satisfied passengers
+predicted \emph{Neutral or Dissatisfied}; rates are shares of all passengers
+in the segment.}
+\label{tab:segments}
+\small
+\begin{tabular}{@{}l l r c c c c@{}}
+\toprule
+Type of Travel & Class & Passengers & Satisfied rate & FP rate & FN rate & Error rate\\
+\midrule
+\rowcolor{best} Business & Economy      & 5,074  & 30.4\% & 2.58\% & 3.51\% & \textbf{6.09\%}\\
+Personal & Business     & 530    & 10.0\% & 0.94\% & 4.53\% & 5.47\%\\
+Business & Economy Plus & 963    & 38.7\% & 1.87\% & 3.53\% & 5.40\%\\
+Personal & Economy      & 6,623  & 10.1\% & 0.05\% & 4.27\% & 4.32\%\\
+Business & Business     & 11,931 & 72.0\% & 1.35\% & 1.19\% & 2.54\%\\
+Personal & Economy Plus & 855    & 7.6\%  & 0.12\% & 2.34\% & 2.46\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Distributional patterns.} Table~\ref{tab:segments} breaks the
+errors down by segment. The highest error rate belongs to \textbf{business
+travellers seated in Economy} (6.09\% of 5,074 passengers), followed by the
+small personal-travel Business-class group and business travellers in Economy
+Plus (5.40\%). The business-travel segments in the cheaper cabins have
+satisfied rates of 30.4\% and 38.7\%, the closest to 50\%. They are business
+trips without the premium product, so the strong positive ``business trip''
+signal and the negative ``economy cabin'' signal pull in opposite directions,
+and the outcome hinges on a few individual ratings. This segment is also where
+the expensive error lives: 131 of the model's 319 false positives (41\%) come
+from business travellers in Economy, although they make up only about 20\% of
+test passengers. Personal-travel segments fail differently. With only about 10\%
+of leisure passengers satisfied, the model starts from a strong prior towards
+\emph{dissatisfied}, so almost all of their errors are false negatives (4.27\%
+FN against 0.05\% FP in Personal--Economy): the passengers it misses are the
+rare leisure travellers who were in fact satisfied. Customer type shows a
+similar pattern. First-time customers have an error rate of 6.89\% against
+3.18\% for returning customers, and their false-positive rate is almost five
+times higher (3.47\% against 0.74\%). Economy and Economy Plus together hold
+52\% of test passengers but about two-thirds of the errors (668 of 1,000).
+
+\paragraph{A specific failure case.} The most confident error
+(Figure~\ref{fig:wf_incorrect}) is a first-time business traveller in Business
+class with a departure delay of one minute. Almost every physical touchpoint
+was rated 4 (seat comfort, cleanliness, food and drink, entertainment, on-board
+and in-flight service, baggage handling; leg room 3), while every digital
+touchpoint (online booking 1, online boarding 1, Wi-Fi 2) and the
+schedule-convenience rating (1) were poor. In the training data a first-time
+passenger with a poor digital journey is almost always dissatisfied, so the
+prediction is reasonable given the features. Two of the passenger's positive
+physical ratings, \emph{Seat Comfort} and \emph{Food and Drink}, are among the
+six features removed by the logistic-regression-ranked selector, so part of
+the evidence for satisfaction was invisible to the model.
+
+\paragraph{What the errors suggest.} The errors are not random: they cluster
+where opposing signals meet (business trips in economy cabins, first-time
+customers) and in minority outcomes within a segment (satisfied leisure
+passengers), which points to unobserved factors such as fare paid, corporate
+travel policy or route rather than to label noise. The confident false
+negative shows that the uncalibrated scores are overconfident in the
+``first-time customer with poor digital journey'' region, so a score of 0.004
+should not be read as a 0.4\% chance. Finally, the selector's removal of
+physical-comfort ratings plausibly contributes to errors for passengers who
+weight the cabin over the digital journey, in line with the ablation result
+that HGB scores higher without selection.
+
+% ---------------------------------------------------------------------
+\section{Deployment}
+\label{sec:deploy}
+% ---------------------------------------------------------------------
+\paragraph{Platform and architecture.} The best pipeline is deployed as a
+public, login-free Streamlit application on Streamlit Community Cloud at
+\url{https://team22-airline-satisfaction.streamlit.app}, built from the
+\code{main} branch of the team repository with \code{app/streamlit\_app.py} as
+the entry point. The app loads the serialised Week 3 pipeline
+(\code{models/week3\_best\_pipeline.joblib}, SHA-256 prefix \code{8207f34a})
+with \code{joblib}; it never retrains the model and never reads the raw CSV.
+The code has two layers: \code{app/core.py} holds all logic (prediction, SHAP,
+narrative, recommendation rules, HTML report) without importing Streamlit, and
+is covered by 20 unit tests in \code{tests/test\_app.py}, which check among
+other things that each preset reproduces its recorded prediction and
+narrative; \code{app/streamlit\_app.py} is a thin interface over
+\code{core.analyse()}. The pipeline and SHAP explainer are cached with
+\code{st.cache\_resource}, and dependencies are pinned in
+\code{app/requirements.txt} (e.g.\ \code{scikit-learn==1.9.0},
+\code{shap==0.54.1}) to match the environment in which the model was saved.
+
+\paragraph{User input design.} Because the fitted \code{ColumnTransformer}
+validates all raw columns before selection, the sidebar collects all 22 raw
+inputs, but it is organised around the 20 features the model actually uses.
+A ``Trip profile'' group holds customer type, trip purpose, cabin class and
+departure delay; a second group holds the twelve service ratings used by the
+model as sliders whose zero position is labelled ``N/A (0)'', with a tooltip
+explaining that 0 means not applicable rather than the lowest rating. The six
+inputs removed by feature selection (\emph{Gender}, \emph{Age}, \emph{Flight
+Distance}, \emph{Arrival Delay}, \emph{Seat Comfort}, \emph{Food and Drink}) are
+placed in a collapsed expander titled ``Not used by the final model'', which
+explains that changing them does not change the prediction; a checkbox allows
+the arrival delay to be sent as missing so that the pipeline's training
+median is used. Three preset buttons load real, correctly classified test-set
+passengers: a satisfied business traveller in Business class (score 99.8\%), a
+borderline first-time business traveller in Economy (48.9\%), and a
+dissatisfied leisure passenger in Economy (below 0.1\%). The app recomputes on
+every change, so presenters can edit a preset live; for example, raising the
+borderline passenger's Wi-Fi rating from 4 to 5 flips the prediction to
+\emph{Satisfied} with a score of 99.5\%.
+
+\paragraph{Output design.} The main panel first shows the verdict and the
+model score $P(\text{Satisfied})$, explicitly labelled \emph{uncalibrated}
+because the model was selected on ranking metrics. Below it, a confidence band
+translates the error analysis into a plain message: scores between 0.35 and
+0.65 are flagged as \emph{Borderline} (42.6\% of such test passengers are
+misclassified) and all others as \emph{High confidence} (2.6\%). A
+recommendation follows from five ordered rules: R1 (score above 0.65) needs no
+action; R2 treats a borderline business traveller in Economy, the riskiest
+segment, as at risk and suggests a priority-boarding voucher and a follow-up
+survey; R3 sends other borderline cases a follow-up survey; R4 and R5 (score
+below 0.35) trigger service recovery within 24 hours, via the
+corporate-accounts team for business trips, starting with the passenger's
+lowest-rated service. Borderline cases are treated as at risk because missing
+an unhappy passenger is the costlier error. The explanation panel shows a
+local SHAP waterfall in log-odds, with feature values in the passenger's own
+units, and a generated narrative of at most three sentences that names the
+three largest contributions with their direction and size, adds the strongest
+opposing factor when none of the top three opposes the verdict, and states how
+the features move the score from the base value of $-0.60$; it uses
+associative wording (``associates'', ``pushes'') rather than causal language.
+
+\paragraph{Resilience.} A ``Download HTML Report (Backup)'' button exports the
+current prediction, waterfall image, narrative and full input table as a
+single self-contained HTML file without scripts or external links. The same
+generator (\code{app/make\_backup.py}) has produced offline reports for the
+three presets (\code{reports/demo\_backup/preset\_\{1,2,3\}.html}), which serve
+as the fallback if the live app is unavailable during the presentation.
+
+% ---------------------------------------------------------------------
+\section{Discussion, Limitations \& Future Work}
+\label{sec:discussion}
+% ---------------------------------------------------------------------
+\paragraph{Answer to the research question.} The value of domain-specific
+feature engineering depends on the model family. For logistic regression the
+engineered pipeline raises CV ROC-AUC from 0.9256 to 0.9644, almost entirely
+by separating ``not applicable'' zero ratings from genuine low scores; Net
+Delay Recovery, central to the original question, resolves the $r = 0.966$
+collinearity but adds no measurable discrimination and is later removed by
+selection. For gradient boosting the engineering is redundant (raw features
+score 0.9953), and the large gain over the baseline ($+0.030$ ROC-AUC, 60\%
+fewer test errors) comes from the model class. On SQ1, RFECV preserved
+accuracy for the linear model ($-0.0002$) but costs HGB about 0.0009 ROC-AUC
+and 0.004 F1; the model and its explanations use 20 rather than 26 features,
+but inference latency was not measured, so that part of SQ1 remains
+untested. On SQ2, online boarding and loyalty matter most for business
+travellers, whereas Wi-Fi dominates for leisure travellers.
+
+\paragraph{Limitations.} Several limitations are specific to this model and
+dataset. First, the selector was tuned for the wrong model: the deployed HGB
+inherits a feature set ranked by logistic-regression coefficients, the
+ablation shows a systematic $0.0009$ ROC-AUC penalty, and the failure case
+shows physical-comfort ratings discarded for a passenger for whom they
+mattered. Second, the scores are uncalibrated~\cite{niculescu2005}; the
+misclassified passenger with $P = 0.004$ shows that extreme scores can be
+overconfident, which is why the app labels its output as a score. Third,
+the post-tuning CV scores are each the maximum of 20 candidates evaluated on
+the same folds and are therefore slightly optimistic~\cite{cawley2010}; the
+test scores, within 0.0006 ROC-AUC of CV, suggest this bias is small. Fourth,
+and most fundamentally, the data are a single cross-sectional survey. The
+service ratings and the satisfaction label are reported by the same passenger
+on the same questionnaire, so they share response style and post-hoc
+rationalisation (common-method bias~\cite{podsakoff2003}). The model is
+therefore a diagnostic of how stated ratings relate to stated satisfaction,
+not an ex-ante forecaster that could act before a passenger responds. The
+dataset also lacks the context that our error analysis points to: ticket price
+and fare class, route and haul, airline, date, loyalty tier and free-text
+comments are all absent, and the binary target merges \emph{Neutral} with
+\emph{Dissatisfied}, which blurs exactly the borderline cases the model gets
+wrong. Finally, SHAP values are associational, and attributions within the
+correlated in-flight rating block can be shared between features, so they
+should not be read as estimates of the effect of a service intervention.
+
+\paragraph{What data would help.} Fare paid and route information would
+address the largest error segment directly: a business traveller in Economy
+on a short corporate-booked flight and one on a long, self-paid flight are
+indistinguishable today. Repeated surveys of the same passengers would allow
+the first-time versus returning effect to be separated from selection
+(satisfied first-timers may be more likely to return), and a three-level target would let the model
+treat \emph{Neutral} as its own outcome.
+
+\paragraph{Future work.} The most concrete next step follows directly from
+the ablation: replace the logistic-ranked selector with a tree-aware one,
+for example RFE driven by HGB permutation importance under the same 20-feature
+cap, or drop selection for the tree model, and re-run the ablation on the same
+folds to test whether the 0.0009 ROC-AUC and 0.004 F1 gap closes without
+losing SHAP readability. In the same retraining, a
+\code{CalibratedClassifierCV} with isotonic regression, fitted on held-out
+folds and assessed with the Brier score and a reliability diagram, would let
+the app show calibrated probabilities instead of raw scores. Finally, the
+segment differences behind SQ2 should be confirmed with bootstrap confidence
+intervals on the mean absolute SHAP values per segment, so that the business
+recommendations rest on intervals rather than point estimates.
+
+% ---------------------------------------------------------------------
+\begin{thebibliography}{99}
+\small
+
+\bibitem{bhat_kaggle}
+M.~A. Bhat.
+\newblock Airline Passenger Satisfaction [dataset].
+\newblock Kaggle.
+\newblock \url{https://www.kaggle.com/datasets/mysarahmadbhat/airline-passenger-satisfaction}.
+
+\bibitem{breiman2001}
+L.~Breiman.
+\newblock Random forests.
+\newblock \emph{Machine Learning}, 45(1):5--32, 2001.
+
+\bibitem{cawley2010}
+G.~C. Cawley and N.~L.~C. Talbot.
+\newblock On over-fitting in model selection and subsequent selection bias in
+  performance evaluation.
+\newblock \emph{Journal of Machine Learning Research}, 11:2079--2107, 2010.
+
+\bibitem{chen2016}
+T.~Chen and C.~Guestrin.
+\newblock {XGBoost}: A scalable tree boosting system.
+\newblock In \emph{Proceedings of the 22nd ACM SIGKDD International Conference
+  on Knowledge Discovery and Data Mining}, pages 785--794, 2016.
+
+\bibitem{grinsztajn2022}
+L.~Grinsztajn, E.~Oyallon, and G.~Varoquaux.
+\newblock Why do tree-based models still outperform deep learning on typical
+  tabular data?
+\newblock In \emph{Advances in Neural Information Processing Systems 35,
+  Datasets and Benchmarks Track}, 2022.
+
+\bibitem{guyon2002}
+I.~Guyon, J.~Weston, S.~Barnhill, and V.~Vapnik.
+\newblock Gene selection for cancer classification using support vector
+  machines.
+\newblock \emph{Machine Learning}, 46:389--422, 2002.
+
+\bibitem{jiang2022}
+X.~Jiang, Y.~Zhang, Y.~Li, and B.~Zhang.
+\newblock Forecast and analysis of aircraft passenger satisfaction based on
+  {RF-RFE-LR} model.
+\newblock \emph{Scientific Reports}, 12:11174, 2022.
+\newblock \url{https://doi.org/10.1038/s41598-022-14566-3}.
+
+\bibitem{kaufman2012}
+S.~Kaufman, S.~Rosset, C.~Perlich, and O.~Stitelman.
+\newblock Leakage in data mining: Formulation, detection, and avoidance.
+\newblock \emph{ACM Transactions on Knowledge Discovery from Data}, 6(4):15,
+  2012.
+
+\bibitem{ke2017}
+G.~Ke, Q.~Meng, T.~Finley, T.~Wang, W.~Chen, W.~Ma, Q.~Ye, and T.-Y. Liu.
+\newblock {LightGBM}: A highly efficient gradient boosting decision tree.
+\newblock In \emph{Advances in Neural Information Processing Systems 30}, pages
+  3146--3154, 2017.
+
+\bibitem{lundberg2017}
+S.~M. Lundberg and S.-I. Lee.
+\newblock A unified approach to interpreting model predictions.
+\newblock In \emph{Advances in Neural Information Processing Systems 30}, pages
+  4765--4774, 2017.
+
+\bibitem{lundberg2020}
+S.~M. Lundberg, G.~Erion, H.~Chen, A.~DeGrave, J.~M. Prutkin, B.~Nair, R.~Katz,
+  J.~Himmelfarb, N.~Bansal, and S.-I. Lee.
+\newblock From local explanations to global understanding with explainable
+  {AI} for trees.
+\newblock \emph{Nature Machine Intelligence}, 2(1):56--67, 2020.
+
+\bibitem{mirza2025}
+H.~Mirzahossein and S.~Rezashoar.
+\newblock Feature importance analysis of optimized machine learning modeling
+  for predicting customers satisfaction at the {United States} airlines.
+\newblock \emph{Machine Learning with Applications}, 22, 2025.
+\newblock \url{https://www.sciencedirect.com/science/article/pii/S2666827025001173}.
+
+\bibitem{niculescu2005}
+A.~Niculescu-Mizil and R.~Caruana.
+\newblock Predicting good probabilities with supervised learning.
+\newblock In \emph{Proceedings of the 22nd International Conference on Machine
+  Learning}, pages 625--632, 2005.
+
+\bibitem{parasuraman1988}
+A.~Parasuraman, V.~A. Zeithaml, and L.~L. Berry.
+\newblock {SERVQUAL}: A multiple-item scale for measuring consumer perceptions
+  of service quality.
+\newblock \emph{Journal of Retailing}, 64(1):12--40, 1988.
+
+\bibitem{park2004}
+J.-W. Park, R.~Robertson, and C.-L. Wu.
+\newblock The effect of airline service quality on passengers' behavioural
+  intentions: a {Korean} case study.
+\newblock \emph{Journal of Air Transport Management}, 10(6):435--439, 2004.
+
+\bibitem{pedregosa2011}
+F.~Pedregosa, G.~Varoquaux, A.~Gramfort, V.~Michel, B.~Thirion, O.~Grisel,
+  M.~Blondel, et~al.
+\newblock Scikit-learn: Machine learning in {Python}.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\bibitem{podsakoff2003}
+P.~M. Podsakoff, S.~B. MacKenzie, J.-Y. Lee, and N.~P. Podsakoff.
+\newblock Common method biases in behavioral research: A critical review of
+  the literature and recommended remedies.
+\newblock \emph{Journal of Applied Psychology}, 88(5):879--903, 2003.
+
+\bibitem{vandermaaten2008}
+L.~van~der Maaten and G.~Hinton.
+\newblock Visualizing data using t-{SNE}.
+\newblock \emph{Journal of Machine Learning Research}, 9:2579--2605, 2008.
+
+\bibitem{yeo2000}
+I.-K. Yeo and R.~A. Johnson.
+\newblock A new family of power transformations to improve normality or
+  symmetry.
+\newblock \emph{Biometrika}, 87(4):954--959, 2000.
+
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,9 @@
+# Whitelist: send only what the image needs to the build context.
+*
+!app/
+!src/
+!models/week3_best_pipeline.joblib
+
+**/__pycache__
+**/*.pyc
+**/.DS_Store

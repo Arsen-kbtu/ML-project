@@ -1,0 +1,37 @@
+# Production deployment on a server with your own domain.
+#   1. Point a DNS A record for $DOMAIN at the server's IP.
+#   2. cp .env.domain .env  and set DOMAIN.
+#   3. docker compose up -d --build
+# Caddy obtains and renews the HTTPS certificate automatically and proxies the
+# Streamlit WebSocket. The app container is not published to the host.
+services:
+  app:
+    build: .
+    image: team22-airline-satisfaction:latest
+    restart: unless-stopped
+    expose:
+      - "8501"
+    mem_limit: 1536m
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  caddy_data:
+  caddy_config:

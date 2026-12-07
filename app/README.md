@@ -49,3 +49,9 @@ On a phone with Wi-Fi off (mobile data only), in a private browser window, signe
 4. Confirm the report downloads.
 
 Record the date of this check in `docs/demo_script.md`.
+
+## Docker deployment (own domain)
+
+Optional alternative to Streamlit Community Cloud: `Dockerfile` + `docker-compose.yml` (app + Caddy with automatic HTTPS). Step-by-step server setup, commands and troubleshooting are in the root `README.md`, section **Deploy the Week 4 app (Docker, own domain)**.
+
+Note: `requirements.txt` also pins `starlette==1.7.0` and `uvicorn==0.56.0`. Starlette 1.8.0 and later break Streamlit 1.58's gzip middleware (`RuntimeError: Expected ASGI message 'http.response.start'`), on Streamlit Community Cloud as well as in Docker.

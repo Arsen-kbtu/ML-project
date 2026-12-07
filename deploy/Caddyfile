@@ -1,0 +1,14 @@
+# HTTPS reverse proxy for the Streamlit app. DOMAIN comes from .env via docker-compose.yml.
+# reverse_proxy forwards WebSocket upgrades on its own, which Streamlit needs.
+{$DOMAIN} {
+	encode zstd gzip
+
+	reverse_proxy app:8501
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

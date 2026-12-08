@@ -33,6 +33,41 @@ def get_explainer():
 get_pipeline()
 get_explainer()
 
+# Styling only (colours live in .streamlit/config.toml); a <style>-only st.html takes no space.
+st.html("""<style>
+[data-testid="stMain"] .block-container { max-width: 1180px; padding-top: 4.5rem; }
+[data-testid="stAlertContentSuccess"] p, [data-testid="stAlertContentError"] p {
+  font-size: 1.45rem; font-weight: 800; letter-spacing: -0.01em;
+}
+[data-testid="stMain"] h1 {
+  background: linear-gradient(120deg, #0B2545 0%, #134074 55%, #1F6FEB 100%);
+  color: #FFFFFF; padding: 1.5rem 1.8rem; border-radius: 18px; letter-spacing: -0.02em;
+  box-shadow: 0 10px 28px rgba(11, 37, 69, 0.22);
+}
+[data-testid="stMain"] h3 {
+  border-left: 5px solid #F5A524; padding-left: 0.7rem; margin-top: 1.2rem;
+}
+[data-testid="stMetric"] {
+  background: #FFFFFF; border: 1px solid #D5DEEA; border-radius: 16px;
+  padding: 1rem 1.4rem; box-shadow: 0 2px 10px rgba(15, 30, 51, 0.06);
+}
+[data-testid="stMain"] [data-testid="stImage"] img {
+  background: #FFFFFF; border: 1px solid #D5DEEA; border-radius: 16px; padding: 0.8rem;
+  max-width: 860px !important;
+}
+[data-testid="stDownloadButton"] button {
+  background: #1F6FEB; color: #FFFFFF; border: none; font-weight: 700; padding: 0.6rem 1.4rem;
+  box-shadow: 0 6px 16px rgba(31, 111, 235, 0.28);
+}
+[data-testid="stDownloadButton"] button:hover { background: #134074; color: #FFFFFF; }
+[data-testid="stSidebar"] h2 { letter-spacing: 0.02em; }
+[data-testid="stSidebar"] h3 {
+  font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.12em; color: #F5A524;
+  border-top: 1px solid #2A4D7A; padding-top: 1rem; margin-top: 0.6rem;
+}
+[data-testid="stSidebar"] .stButton button { justify-content: flex-start; font-weight: 600; }
+</style>""")
+
 LIKERT_HELP = "0 = not applicable (service not used), not the lowest rating."
 UNUSED_CAPTION = ("The pipeline still needs these six inputs, but feature selection (CappedRFECV, "
                   "20 features kept) removed them, so changing them does not change the "

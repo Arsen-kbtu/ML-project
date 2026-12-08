@@ -1,0 +1,27 @@
+# Visual theme for app/streamlit_app.py (colours and shapes only; no behaviour).
+# Streamlit reads this file from the working directory, i.e. the repo root, both locally
+# (`streamlit run app/streamlit_app.py`) and on Streamlit Community Cloud.
+
+[theme]
+base = "light"
+primaryColor = "#1F6FEB"
+backgroundColor = "#F4F7FB"
+secondaryBackgroundColor = "#E6EDF7"
+textColor = "#0F1E33"
+linkColor = "#1F6FEB"
+borderColor = "#D5DEEA"
+showWidgetBorder = true
+font = "'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+headingFont = "'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+headingFontWeights = [800, 700, 700, 600, 600, 600]
+baseRadius = "0.75rem"
+buttonRadius = "full"
+metricValueFontSize = "2.75rem"
+metricValueFontWeight = 800
+
+[theme.sidebar]
+backgroundColor = "#0B2545"
+secondaryBackgroundColor = "#16365F"
+textColor = "#E6EEF8"
+primaryColor = "#F5A524"
+borderColor = "#2A4D7A"
